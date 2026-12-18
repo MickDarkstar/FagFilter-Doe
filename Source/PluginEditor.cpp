@@ -7,7 +7,7 @@ FagFilterAudioProcessorEditor::FagFilterAudioProcessorEditor(
 {
     titleLabel.setText("FagFilter Doe", juce::dontSendNotification);
     titleLabel.setJustificationType(juce::Justification::centred);
-    titleLabel.setFont(juce::Font(32.0f, juce::Font::bold));
+    titleLabel.setFont(juce::Font(juce::FontOptions(32.0f, juce::Font::bold)));
     titleLabel.setColour(juce::Label::textColourId, juce::Colour(0xffffffff));
     addAndMakeVisible(titleLabel);
 
