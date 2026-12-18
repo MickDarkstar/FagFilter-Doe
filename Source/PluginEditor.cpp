@@ -5,10 +5,10 @@ FagFilterAudioProcessorEditor::FagFilterAudioProcessorEditor(
     : AudioProcessorEditor(&processor),
       audioProcessor(processor)
 {
-    titleLabel.setText("Parametric EQ", juce::dontSendNotification);
+    titleLabel.setText("FagFilter Doe", juce::dontSendNotification);
     titleLabel.setJustificationType(juce::Justification::centred);
-    titleLabel.setFont(juce::Font(22.0f, juce::Font::bold));
-    titleLabel.setColour(juce::Label::textColourId, juce::Colour(0xffdadce0));
+    titleLabel.setFont(juce::Font(32.0f, juce::Font::bold));
+    titleLabel.setColour(juce::Label::textColourId, juce::Colour(0xffffffff));
     addAndMakeVisible(titleLabel);
 
     const auto configureSlider = [this](juce::Slider& slider, juce::Label& label,
@@ -48,8 +48,8 @@ void FagFilterAudioProcessorEditor::paint(juce::Graphics& graphics)
 void FagFilterAudioProcessorEditor::resized()
 {
     auto area = getLocalBounds().reduced(18);
-    titleLabel.setBounds(area.removeFromTop(38));
-    area.removeFromTop(12);
+    titleLabel.setBounds(area.removeFromTop(50));
+    area.removeFromTop(8);
 
     const auto columnWidth = area.getWidth() / 3;
     const auto setColumn = [](juce::Rectangle<int> column, juce::Label& label,

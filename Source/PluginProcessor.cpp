@@ -64,7 +64,7 @@ bool FagFilterAudioProcessor::hasEditor() const
 
 const juce::String FagFilterAudioProcessor::getName() const
 {
-    return ProjectInfo::projectName;
+    return "FagFilter Doe";
 }
 
 bool FagFilterAudioProcessor::acceptsMidi() const

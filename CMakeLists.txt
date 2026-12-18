@@ -14,7 +14,7 @@ juce_add_plugin(FagFilter
     PLUGIN_MANUFACTURER_CODE Egna
     PLUGIN_CODE Peq1
     FORMATS VST3 Standalone
-    PRODUCT_NAME "FagFilter"
+    PRODUCT_NAME "FagFilter Doe"
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
     NEEDS_MIDI_OUTPUT FALSE

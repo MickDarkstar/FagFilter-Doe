@@ -1,4 +1,4 @@
-# FagFilter
+# FagFilter Doe
 
 A JUCE/CMake starter project for a VST3 parametric EQ. It currently has one
 peaking band with adjustable frequency, gain, and Q, plus a basic editor.
