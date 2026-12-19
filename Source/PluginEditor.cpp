@@ -135,21 +135,67 @@ void ProQCloneAudioProcessorEditor::drawSpectrum(juce::Graphics &g, juce::Rectan
 
 void ProQCloneAudioProcessorEditor::drawEQCurveAndNodes(juce::Graphics &g, juce::Rectangle<float> bounds)
 {
+    // Pro-Q 4 inspired vibrant color palette
     const std::array<juce::Colour, 8> palette = {
+        juce::Colour(0xff9b5de5), // Violet / Purple (matches Pro-Q 4 reference!)
+        juce::Colour(0xff00bbf9), // Cyan
+        juce::Colour(0xff00f5d4), // Mint Green
         juce::Colour(0xffffb703), // Amber
-        juce::Colour(0xff00b4d8), // Cyan
-        juce::Colour(0xff8ac926), // Green
-        juce::Colour(0xffff595e), // Coral
-        juce::Colour(0xffb5179e), // Magenta
+        juce::Colour(0xfff15bb5), // Magenta
         juce::Colour(0xff4cc9f0), // Sky Blue
         juce::Colour(0xfff77f00), // Orange
-        juce::Colour(0xff9b5de5)  // Violet
+        juce::Colour(0xffff595e)  // Coral
     };
 
+    const float zeroY = dbToY(0.0f, bounds);
+
+    // 1. Draw colored translucent fills for each ACTIVE band (anchored to 0 dB)
+    for (int i = 0; i < ProQCloneAudioProcessor::numBands; ++i)
+    {
+        const auto &band = audioProcessor.bands[i];
+        if (!band.active.load())
+            continue;
+
+        auto bandColor = palette[i % palette.size()];
+        juce::Path bandFillPath;
+        bandFillPath.startNewSubPath(bounds.getX(), zeroY);
+
+        for (float x = bounds.getX(); x <= bounds.getRight(); x += 2.0f)
+        {
+            float freq = xToFreq(x, bounds);
+            float ratio = std::log2(freq / band.frequency);
+            float bandwidth = 1.0f / std::max(0.1f, band.q);
+            float bell = std::exp(-0.5f * std::pow(ratio / (bandwidth * 0.5f), 2.0f));
+            float bandDb = band.gainDb * bell;
+
+            bandFillPath.lineTo(x, dbToY(bandDb, bounds));
+        }
+
+        bandFillPath.lineTo(bounds.getRight(), zeroY);
+        bandFillPath.closeSubPath();
+
+        // Selected band gets richer opacity; unselected bands get subtle translucent shading
+        float peakAlpha = (selectedBand == i) ? 0.34f : 0.16f;
+        float baseAlpha = (selectedBand == i) ? 0.08f : 0.03f;
+
+        float nodeY = dbToY(band.gainDb, bounds);
+        juce::ColourGradient fillGrad(bandColor.withAlpha(peakAlpha), 0.0f, nodeY,
+                                      bandColor.withAlpha(baseAlpha), 0.0f, zeroY, false);
+        g.setGradientFill(fillGrad);
+        g.fillPath(bandFillPath);
+
+        // Subtle colored outline on the currently selected band's individual curve
+        if (selectedBand == i)
+        {
+            g.setColour(bandColor.withAlpha(0.55f));
+            g.strokePath(bandFillPath, juce::PathStrokeType(1.0f));
+        }
+    }
+
+    // 2. Calculate & draw the composite yellow EQ curve on top of the fills
     juce::Path totalCurve;
     bool firstPoint = true;
 
-    // 1. Sum magnitude response across all ACTIVE bands
     for (float x = bounds.getX(); x <= bounds.getRight(); x += 2.0f)
     {
         float freq = xToFreq(x, bounds);
@@ -179,11 +225,10 @@ void ProQCloneAudioProcessorEditor::drawEQCurveAndNodes(juce::Graphics &g, juce:
         }
     }
 
-    // Draw main yellow EQ curve
     g.setColour(juce::Colour(0xffffd166));
     g.strokePath(totalCurve, juce::PathStrokeType(2.2f));
 
-    // 2. Draw only ACTIVE nodes
+    // 3. Draw active draggable nodes on top
     for (int i = 0; i < ProQCloneAudioProcessor::numBands; ++i)
     {
         const auto &band = audioProcessor.bands[i];
@@ -197,8 +242,8 @@ void ProQCloneAudioProcessorEditor::drawEQCurveAndNodes(juce::Graphics &g, juce:
 
         if (selectedBand == i)
         {
-            g.setColour(color.withAlpha(0.25f));
-            g.fillEllipse(nodeX - 14.0f, nodeY - 14.0f, 28.0f, 28.0f);
+            g.setColour(color.withAlpha(0.28f));
+            g.fillEllipse(nodeX - 15.0f, nodeY - 15.0f, 30.0f, 30.0f);
         }
 
         g.setColour(color);
