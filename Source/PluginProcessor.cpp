@@ -1,191 +1,93 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
-FagFilterAudioProcessor::FagFilterAudioProcessor()
+ProQCloneAudioProcessor::ProQCloneAudioProcessor()
     : AudioProcessor(BusesProperties()
                          .withInput("Input", juce::AudioChannelSet::stereo(), true)
-                         .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
-      parameters(*this, nullptr, "Parameters", createParameterLayout())
-{
-}
+                         .withOutput("Output", juce::AudioChannelSet::stereo(), true)) {}
 
-void FagFilterAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
+void ProQCloneAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
     currentSampleRate = sampleRate;
-    const juce::dsp::ProcessSpec spec{
-        sampleRate,
-        static_cast<juce::uint32>(samplesPerBlock),
-        static_cast<juce::uint32>(getTotalNumOutputChannels())
-    };
+    sampleFifo.prepare(samplesPerBlock); // Initialize FIFO buffer size
 
-    filter.prepare(spec);
-    filterNeedsUpdate = true;
-    updateFilter();
-    filter.reset();
-}
+    juce::dsp::ProcessSpec spec{sampleRate, static_cast<juce::uint32>(samplesPerBlock), 2};
 
-void FagFilterAudioProcessor::releaseResources()
-{
-}
-
-bool FagFilterAudioProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
-{
-    const auto& input = layouts.getMainInputChannelSet();
-    const auto& output = layouts.getMainOutputChannelSet();
-
-    return input == output
-        && (output == juce::AudioChannelSet::mono()
-            || output == juce::AudioChannelSet::stereo());
-}
-
-void FagFilterAudioProcessor::processBlock(
-    juce::AudioBuffer<float>& buffer,
-    juce::MidiBuffer& midiMessages)
-{
-    juce::ignoreUnused(midiMessages);
-    juce::ScopedNoDenormals noDenormals;
-
-    updateFilter();
-
-    juce::dsp::AudioBlock<float> block(buffer);
-    juce::dsp::ProcessContextReplacing<float> context(block);
-    filter.process(context);
-}
-
-juce::AudioProcessorEditor* FagFilterAudioProcessor::createEditor()
-{
-    return new FagFilterAudioProcessorEditor(*this);
-}
-
-bool FagFilterAudioProcessor::hasEditor() const
-{
-    return true;
-}
-
-const juce::String FagFilterAudioProcessor::getName() const
-{
-    return "FagFilter Doe";
-}
-
-bool FagFilterAudioProcessor::acceptsMidi() const
-{
-    return false;
-}
-
-bool FagFilterAudioProcessor::producesMidi() const
-{
-    return false;
-}
-
-bool FagFilterAudioProcessor::isMidiEffect() const
-{
-    return false;
-}
-
-double FagFilterAudioProcessor::getTailLengthSeconds() const
-{
-    return 0.0;
-}
-
-int FagFilterAudioProcessor::getNumPrograms()
-{
-    return 1;
-}
-
-int FagFilterAudioProcessor::getCurrentProgram()
-{
-    return 0;
-}
-
-void FagFilterAudioProcessor::setCurrentProgram(int index)
-{
-    juce::ignoreUnused(index);
-}
-
-const juce::String FagFilterAudioProcessor::getProgramName(int index)
-{
-    juce::ignoreUnused(index);
-    return {};
-}
-
-void FagFilterAudioProcessor::changeProgramName(int index, const juce::String& newName)
-{
-    juce::ignoreUnused(index, newName);
-}
-
-void FagFilterAudioProcessor::getStateInformation(juce::MemoryBlock& destinationData)
-{
-    const auto state = parameters.copyState();
-    if (const auto xml = state.createXml())
-        copyXmlToBinary(*xml, destinationData);
-}
-
-void FagFilterAudioProcessor::setStateInformation(const void* data, int sizeInBytes)
-{
-    if (const auto xml = getXmlFromBinary(data, sizeInBytes))
+    for (auto &band : bands)
     {
-        if (xml->hasTagName(parameters.state.getType()))
-            parameters.replaceState(juce::ValueTree::fromXml(*xml));
+        band.filter.prepare(spec);
+        band.filter.setType(juce::dsp::StateVariableTPTFilterType::bandpass);
+
+        band.envelopeFollower.prepare(spec);
+        band.envelopeFollower.setAttackTime(15.0f);   // 15ms attack
+        band.envelopeFollower.setReleaseTime(100.0f); // 100ms release
     }
 }
 
-juce::AudioProcessorValueTreeState::ParameterLayout
-FagFilterAudioProcessor::createParameterLayout()
+void ProQCloneAudioProcessor::releaseResources() {}
+
+void ProQCloneAudioProcessor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiBuffer &)
 {
-    juce::AudioProcessorValueTreeState::ParameterLayout layout;
+    sampleFifo.push(buffer.getReadPointer(0), buffer.getNumSamples());
+    juce::ScopedNoDenormals noDenormals;
+    const int numSamples = buffer.getNumSamples();
+    const int numChannels = buffer.getNumChannels();
 
-    layout.add(std::make_unique<juce::AudioParameterFloat>(
-        "frequency",
-        "Frequency",
-        juce::NormalisableRange<float>(20.0f, 20000.0f, 1.0f, 0.25f),
-        1000.0f));
-    layout.add(std::make_unique<juce::AudioParameterFloat>(
-        "gain",
-        "Gain",
-        juce::NormalisableRange<float>(-18.0f, 18.0f, 0.1f),
-        0.0f,
-        "dB"));
-    layout.add(std::make_unique<juce::AudioParameterFloat>(
-        "q",
-        "Q",
-        juce::NormalisableRange<float>(0.1f, 10.0f, 0.01f, 0.5f),
-        1.0f));
+    // Create a copy for sidechain/bandpass detection
+    juce::AudioBuffer<float> detectionBuffer;
+    detectionBuffer.makeCopyOf(buffer);
 
-    return layout;
+    for (auto &band : bands)
+    {
+        if (!band.active.load())
+            continue; // Skip inactive bands
+
+        // 1. Update static filter parameters
+        band.filter.setCutoffFrequency(band.frequency);
+        band.filter.setResonance(band.q);
+
+        // 2. Process sample-by-sample for smooth dynamic modulation
+        for (int sample = 0; sample < numSamples; ++sample)
+        {
+            float maxEnv = 0.0f;
+
+            // Detect level across channels for stereo-linked dynamics
+            for (int ch = 0; ch < numChannels; ++ch)
+            {
+                float inputSample = detectionBuffer.getSample(ch, sample);
+                float filtered = band.filter.processSample(ch, inputSample);
+                float env = band.envelopeFollower.processSample(ch, std::abs(filtered));
+                maxEnv = std::max(maxEnv, env);
+            }
+
+            // Convert envelope to dB and calculate dynamic gain offset
+            float envDb = juce::Decibels::gainToDecibels(maxEnv, -100.0f);
+            float activeGainDb = band.gainDb;
+
+            if (band.isDynamic && envDb > band.thresholdDb)
+            {
+                float overDb = envDb - band.thresholdDb;
+                float reduction = juce::jlimit(-std::abs(band.dynamicRangeDb), std::abs(band.dynamicRangeDb), overDb);
+                activeGainDb += (band.dynamicRangeDb < 0.0f) ? -reduction : reduction;
+            }
+
+            // Apply peaking EQ gain (simplified wet/dry bell approximation via SVF)
+            float linearGain = juce::Decibels::decibelsToGain(activeGainDb) - 1.0f;
+            for (int ch = 0; ch < numChannels; ++ch)
+            {
+                float dry = buffer.getSample(ch, sample);
+                float bandSignal = band.filter.processSample(ch, dry);
+                buffer.setSample(ch, sample, dry + (bandSignal * linearGain));
+            }
+        }
+    }
 }
-
-void FagFilterAudioProcessor::updateFilter()
+// Add at the bottom of PluginProcessor.cpp:
+juce::AudioProcessorEditor *ProQCloneAudioProcessor::createEditor()
 {
-    const auto* frequencyParameter = parameters.getRawParameterValue("frequency");
-    const auto* gainParameter = parameters.getRawParameterValue("gain");
-    const auto* qParameter = parameters.getRawParameterValue("q");
-
-    const auto frequency = juce::jlimit(
-        20.0f,
-        static_cast<float>(currentSampleRate * 0.45),
-        frequencyParameter->load());
-    const auto gain = gainParameter->load();
-    const auto q = qParameter->load();
-
-    if (!filterNeedsUpdate
-        && frequency == lastFrequency
-        && gain == lastGain
-        && q == lastQ)
-        return;
-
-    filter.state = juce::dsp::IIR::Coefficients<float>::makePeakFilter(
-        currentSampleRate,
-        frequency,
-        q,
-        juce::Decibels::decibelsToGain(gain));
-
-    lastFrequency = frequency;
-    lastGain = gain;
-    lastQ = q;
-    filterNeedsUpdate = false;
+    return new ProQCloneAudioProcessorEditor(*this);
 }
-
-juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+juce::AudioProcessor *JUCE_CALLTYPE createPluginFilter()
 {
-    return new FagFilterAudioProcessor();
+    return new ProQCloneAudioProcessor();
 }
